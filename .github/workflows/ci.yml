@@ -15,6 +15,7 @@ jobs:
 
       - name: Headless run of the real game (no crash, frames render)
         run: |
+          mkdir -p build/shots
           swift build -c release --product j2me-run
           .build/release/j2me-run GameApp/Resources/Game GloftDIRU --seconds 12 --out build/shots \
             --script "5:press:-20 9:shot:menu" | tee build/run.log || true
