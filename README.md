@@ -11,8 +11,10 @@ Two native iOS apps in one repo:
 
 Pushes build **unsigned** IPAs on GitHub Actions (`.github/workflows/ipa.yml`):
 
-1. Open the repo's **Releases** page and download `DiamondRush.ipa` from the **Latest IPA build** pre-release
-   (or grab the `ipa` artifact from the workflow run).
+1. Open the latest run under **Actions → Build IPA** and download the `ipa` artifact (a zip containing
+   `DiamondRush.ipa` and `DiamondRushPuzzle.ipa`). If you set **Settings → Actions → General → Workflow
+   permissions** to *Read and write*, each run also refreshes a **Latest IPA build** pre-release on the
+   Releases page, which gives you the `.ipa` files directly.
 2. Install it with a sideloading tool, which signs it with your own Apple ID:
    [AltStore](https://altstore.io), [Sideloadly](https://sideloadly.io) or TrollStore.
    (Free Apple IDs re-sign every 7 days.)
