@@ -4,10 +4,64 @@ import J2MEKit
 // Headless runner: j2me-run <unpacked-jar-dir> <MIDlet class> [--seconds N] [--out DIR] [--script "t:cmd:arg ..."]
 // Commands: shot:<name>  press:<keycode>  down:<keycode>  up:<keycode>
 final class Host: VMHost {
-    func vibrate(milliseconds: Int) {}
-    func audioCreate(data: [UInt8]) -> Int { audioCount += 1; return audioCount }
-    func audioStart(_ id: Int) { FileHandle.standardError.write(Data("[audio] start \(id)\n".utf8)) }
+    let t0 = Date()
+    let synth = MidiSynth(sampleRate: 44100)
+    var recorded: [Float] = []
+    let recLock = NSLock()
+    var recording = false
+    var vmRef: VM?
     var audioCount = 0
+    var sizes: [Int: Int] = [:]
+    func stamp() -> String { String(format: "%6.2f", Date().timeIntervalSince(t0)) }
+    func vibrate(milliseconds: Int) { FileHandle.standardError.write(Data("[\(stamp())] vibrate \(milliseconds)\n".utf8)) }
+    func audioCreate(data: [UInt8]) -> Int {
+        let id = synth.add(midi: data) ?? 0
+        sizes[id] = data.count
+        FileHandle.standardError.write(Data("[\(stamp())] audio create id=\(id) bytes=\(data.count)\n".utf8))
+        return id
+    }
+    func audioStart(_ id: Int) {
+        FileHandle.standardError.write(Data("[\(stamp())] audio START id=\(id) bytes=\(sizes[id] ?? -1)\n".utf8))
+        if id > 0 { synth.start(id) }
+    }
+    func audioStop(_ id: Int) { synth.stop(id) }
+    func audioClose(_ id: Int) {
+        FileHandle.standardError.write(Data("[\(stamp())] audio close id=\(id)\n".utf8))
+        synth.remove(id)
+    }
+    func audioSetVolume(_ id: Int, level: Int) { synth.setVolume(id, percent: level) }
+
+    /// Pulls audio at real-time pace like an audio callback would.
+    func startRecording() {
+        synth.onFinished = { [weak self] id in DispatchQueue.global().async { self?.vmRef?.audioDidFinish(id) } }
+        recording = true
+        let thread = Thread { [self] in
+            var l = [Float](repeating: 0, count: 441), r = l
+            while recording {
+                l.withUnsafeMutableBufferPointer { lp in r.withUnsafeMutableBufferPointer { rp in
+                    synth.render(frames: 441, left: lp.baseAddress!, right: rp.baseAddress!)
+                } }
+                recLock.lock()
+                recorded.append(contentsOf: zip(l, r).map { ($0 + $1) / 2 })
+                recLock.unlock()
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+        thread.start()
+    }
+
+    func writeWAV(_ path: String) {
+        recLock.lock(); let samples = recorded; recLock.unlock()
+        var data = Data()
+        func put32(_ v: UInt32) { var x = v.littleEndian; data.append(Data(bytes: &x, count: 4)) }
+        func put16(_ v: UInt16) { var x = v.littleEndian; data.append(Data(bytes: &x, count: 2)) }
+        data.append("RIFF".data(using: .ascii)!); put32(UInt32(36 + samples.count * 2))
+        data.append("WAVEfmt ".data(using: .ascii)!); put32(16); put16(1); put16(1)
+        put32(44100); put32(88200); put16(2); put16(16)
+        data.append("data".data(using: .ascii)!); put32(UInt32(samples.count * 2))
+        for s in samples { put16(UInt16(bitPattern: Int16(max(-1, min(1, s)) * 32767))) }
+        try? data.write(to: URL(fileURLWithPath: path))
+    }
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
@@ -20,6 +74,8 @@ var seconds = 5.0
 var outDir = "."
 var script = ""
 var monkey = false
+var wavPath: String?
+var nextMonkeyStart = 8.0
 while !args.isEmpty {
     let a = args.removeFirst()
     switch a {
@@ -27,6 +83,8 @@ while !args.isEmpty {
     case "--out": outDir = args.removeFirst()
     case "--script": script = args.removeFirst()
     case "--monkey": monkey = true
+    case "--wav": wavPath = args.removeFirst()
+    case "--monkey-start": nextMonkeyStart = Double(args.removeFirst()) ?? 8
     default: break
     }
 }
@@ -40,6 +98,8 @@ var events: [Event] = script.split(separator: " ").compactMap { item in
 
 let host = Host()
 let vm = VM(resources: DirectoryResources(root: URL(fileURLWithPath: dir)), host: host)
+host.vmRef = vm
+if wavPath != nil { host.startRecording() }
 try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
 
 func savePPM(_ name: String) {
@@ -62,8 +122,8 @@ do {
 
 let start = Date()
 var pendingUps: [(Double, Int)] = []
-let monkeyKeys = [-1, -6, -2, -5, -20, -20, -21, -22, 53, 52, 54, 50, 56, 35, 42]
-var nextMonkey = 8.0
+let monkeyKeys = [-1, -6, -2, -5, -2, -5, -20, -20, -1, -6]
+var nextMonkey = nextMonkeyStart
 var shots = 0
 while Date().timeIntervalSince(start) < seconds {
     let now = Date().timeIntervalSince(start)
@@ -91,5 +151,6 @@ while Date().timeIntervalSince(start) < seconds {
     Thread.sleep(forTimeInterval: 1.0 / 60.0)
 }
 savePPM("final")
+if let w = wavPath { host.recording = false; Thread.sleep(forTimeInterval: 0.05); host.writeWAV(w) }
 print("frames painted: \(vm.frameCounter)")
 exit(0)

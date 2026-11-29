@@ -9,6 +9,10 @@ extension VM {
         guard !m.code.isEmpty else {
             throw VMError(description: "AbstractMethodError: \(m.cls.name).\(m.name)\(m.desc)")
         }
+        if !watchedCalls.isEmpty, watchedCalls.contains(m.cls.name + "." + m.name) {
+            let shown = args.map { v -> String in if case .int(let i) = v { return String(i) }; if case .long(let l) = v { return "\(l)L" }; return "_" }
+            host?.log("[call] \(m.cls.name).\(m.name)\(m.desc) \(shown)")
+        }
         depth += 1
         if traceEnabled { callStack.append(m.cls.name + "." + m.name) }
         defer {

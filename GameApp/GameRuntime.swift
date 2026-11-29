@@ -21,9 +21,12 @@ final class GameRuntime: ObservableObject {
         }
     }
 
+    func playTestSound() { host.playTestSound() }
+
     func start() {
         guard !started else { return }
         started = true
+        host.prepareAudio()
         guard let root = Bundle.main.url(forResource: "Game", withExtension: nil) else {
             NSLog("Game resources missing from the app bundle")
             return
@@ -146,6 +149,7 @@ final class NativeHost: VMHost {
     private let synth = MidiSynth(sampleRate: 44100)
     private var engine: AVAudioEngine?
     private let audioLock = NSLock()
+    private let audioQueue = DispatchQueue(label: "diamondrush.audio", qos: .userInitiated)
     private let storeDirectory: URL
 
     init() {
@@ -183,8 +187,23 @@ final class NativeHost: VMHost {
 
     func audioStart(_ id: Int) {
         guard id > 0 else { return }
-        ensureEngine()
+        // Start the sequence immediately; bring the engine up elsewhere. Doing audio-session work
+        // here would run on the game thread while it holds the VM lock.
         synth.start(id)
+        audioQueue.async { [weak self] in self?.ensureEngine() }
+    }
+
+    /// Creates the audio session/engine ahead of the first sound so nothing stalls later.
+    func prepareAudio() {
+        audioQueue.async { [weak self] in self?.ensureEngine() }
+    }
+
+    /// Plays a short built-in arpeggio so you can tell whether the device's audio path works.
+    func playTestSound() {
+        guard let id = synth.add(midi: MidiSynth.testSequence()) else { return }
+        synth.start(id)
+        prepareAudio()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [weak self] in self?.synth.remove(id) }
     }
 
     func audioStop(_ id: Int) { synth.stop(id) }

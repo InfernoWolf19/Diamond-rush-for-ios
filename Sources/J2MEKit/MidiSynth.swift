@@ -19,6 +19,7 @@ public final class MidiSynth {
     final class Sequence {
         var events: [Event] = []
         var duration: Double = 0
+        var gain: Float = 1
     }
 
     struct Voice {
@@ -47,6 +48,7 @@ public final class MidiSynth {
         var voices: [Voice] = []
         var playing = false
         var volume: Float = 1.0
+        var gain: Float = 1.0        // loudness normalisation for this sequence
         var program = [Int](repeating: 0, count: 16)
         var channelVolume = [Float](repeating: 100.0 / 127, count: 16)
         var expression = [Float](repeating: 1, count: 16)
@@ -57,7 +59,7 @@ public final class MidiSynth {
     }
 
     public var onFinished: ((Int) -> Void)?
-    public var masterVolume: Float = 0.5
+    public var masterVolume: Float = 1.0
 
     private let lock = NSLock()
     private let sampleRate: Float
@@ -77,8 +79,24 @@ public final class MidiSynth {
         lock.lock(); defer { lock.unlock() }
         let id = nextID
         nextID += 1
-        sequences[id] = Playback(seq)
+        let playback = Playback(seq)
+        playback.gain = seq.gain
+        sequences[id] = playback
         return id
+    }
+
+    /// A short built-in arpeggio, used by the app's sound-test button.
+    public static func testSequence() -> [UInt8] {
+        var track: [UInt8] = [0x00, 0xC0, 80]                      // square lead
+        for note in [60, 64, 67, 72, 67, 72, 76] as [UInt8] {
+            track += [0x00, 0x90, note, 100, 0x60, 0x80, note, 0]  // 96-tick notes
+        }
+        track += [0x00, 0xFF, 0x2F, 0x00]
+        var file: [UInt8] = [0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0]
+        file += [0x4D, 0x54, 0x72, 0x6B]
+        let n = track.count
+        file += [UInt8((n >> 24) & 255), UInt8((n >> 16) & 255), UInt8((n >> 8) & 255), UInt8(n & 255)]
+        return file + track
     }
 
     public func start(_ id: Int) {
@@ -268,7 +286,7 @@ public final class MidiSynth {
         for vi in p.voices.indices {
             var v = p.voices[vi]
             if v.done { continue }
-            let chanGain = p.channelVolume[v.channel] * p.expression[v.channel] * p.volume * 0.22
+            let chanGain = p.channelVolume[v.channel] * p.expression[v.channel] * p.volume * p.gain * 0.22
             let pan = p.pan[v.channel]
             let lg = cosf(pan * .pi / 2), rg = sinf(pan * .pi / 2)
             let bendRatio = p.bend[v.channel] == 0 ? 1 : powf(2, p.bend[v.channel] / 12)
@@ -353,6 +371,33 @@ public final class MidiSynth {
             }
             p.voices[vi] = v
         }
+    }
+
+    /// Estimates how loud the mixed sequence gets (sum of simultaneously sounding voices) and returns
+    /// the gain that brings its loudest moment to a comfortable level. The game's effects were
+    /// authored at wildly different levels; this makes them all audible on a phone speaker.
+    static func estimateGain(_ events: [(Double, UInt8, UInt8, UInt8)]) -> Float {
+        var vol = [Float](repeating: 100.0 / 127, count: 16)
+        var expr = [Float](repeating: 1, count: 16)
+        var active: [Int: (amp: Float, until: Double)] = [:]   // key = channel*128+note
+        var peak: Float = 0.001
+        for (time, status, d1, d2) in events {
+            let ch = Int(status & 0x0F)
+            switch status & 0xF0 {
+            case 0xB0:
+                if d1 == 7 { vol[ch] = Float(d2) / 127 }
+                if d1 == 11 { expr[ch] = Float(d2) / 127 }
+            case 0x90 where d2 > 0:
+                let amp = Float(d2) / 127 * vol[ch] * expr[ch] * 0.22 * 1.41 * (ch == 9 ? 0.6 : 0.55)
+                active[ch * 128 + Int(d1)] = (amp, ch == 9 ? time + 0.12 : .infinity)
+            case 0x80, 0x90:
+                active[ch * 128 + Int(d1)] = nil
+            default: break
+            }
+            active = active.filter { $0.value.until > time }
+            peak = max(peak, active.values.reduce(0) { $0 + $1.amp })
+        }
+        return max(0.6, min(6, 0.75 / peak))
     }
 
     // MARK: Standard MIDI File parsing
@@ -443,6 +488,7 @@ public final class MidiSynth {
         }
 
         let seq = Sequence()
+        seq.gain = estimateGain(raw.map { (seconds(at: $0.tick), $0.status, $0.d1, $0.d2) })
         seq.events = raw.map { Event(time: seconds(at: $0.tick), status: $0.status, d1: $0.d1, d2: $0.d2) }
         seq.duration = (seq.events.last?.time ?? 0) + 0.3
         return seq.events.isEmpty ? nil : seq

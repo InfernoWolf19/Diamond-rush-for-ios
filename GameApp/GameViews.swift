@@ -6,6 +6,8 @@ enum PadKey {
     static let up = -1, down = -6, left = -2, right = -5
     static let fire = -20, softLeft = -21, softRight = -22
     static let star = 42, pound = 35
+    /// Not a game key: the on-screen sound-test button.
+    static let soundTest = 10_000
 }
 
 struct GameRootView: View {
@@ -50,6 +52,7 @@ final class GameContainerView: UIView {
 
         pad.onKey = { [weak runtime] code, pressed in runtime?.key(code, pressed: pressed) }
         pad.onCancelAll = { [weak runtime] in runtime?.releaseAllKeys() }
+        pad.onSoundTest = { [weak runtime] in runtime?.playTestSound() }
         addSubview(pad)
 
         runtime.frameSink = { [weak self] image in
@@ -136,6 +139,7 @@ final class GameContainerView: UIView {
 final class PadView: UIView {
     var onKey: ((Int, Bool) -> Void)?
     var onCancelAll: (() -> Void)?
+    var onSoundTest: (() -> Void)?
     var landscape = false { didSet { if oldValue != landscape { setNeedsLayout() } } }
     var safeInsets: UIEdgeInsets = .zero { didSet { if oldValue != safeInsets { setNeedsLayout() } } }
 
@@ -155,6 +159,8 @@ final class PadView: UIView {
     private var smallRadius: CGFloat = 24
     private var softLeftRect = CGRect.zero
     private var softRightRect = CGRect.zero
+    private var testCenter = CGPoint.zero
+    private let testRadius: CGFloat = 20
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -180,6 +186,7 @@ final class PadView: UIView {
             poundCenter = CGPoint(x: fireCenter.x - fireRadius - smallRadius - 20, y: fireCenter.y + 20)
             softLeftRect = CGRect(x: max(safeInsets.left, 16) + 8, y: max(safeInsets.top, 8) + 8, width: 96, height: 40)
             softRightRect = CGRect(x: w - max(safeInsets.right, 16) - 104, y: max(safeInsets.top, 8) + 8, width: 96, height: 40)
+            testCenter = CGPoint(x: softLeftRect.maxX + 34, y: softLeftRect.midY)
         } else {
             dpadRadius = max(54, min(88, min(w * 0.23, (h - bottom) * 0.27)))
             dpadCenter = CGPoint(x: dpadRadius + 22, y: h - bottom - dpadRadius - 24)
@@ -191,6 +198,7 @@ final class PadView: UIView {
             poundCenter = CGPoint(x: gapCenterX, y: dpadCenter.y + 38)
             softLeftRect = CGRect(x: 16, y: 12, width: 104, height: 42)
             softRightRect = CGRect(x: w - 120, y: 12, width: 104, height: 42)
+            testCenter = CGPoint(x: w / 2, y: softLeftRect.midY)
         }
         setNeedsDisplay()
     }
@@ -217,6 +225,7 @@ final class PadView: UIView {
         if hypot(p.x - fireCenter.x, p.y - fireCenter.y) <= fireRadius * 1.25 { return [PadKey.fire] }
         if hypot(p.x - starCenter.x, p.y - starCenter.y) <= smallRadius * 1.4 { return [PadKey.star] }
         if hypot(p.x - poundCenter.x, p.y - poundCenter.y) <= smallRadius * 1.4 { return [PadKey.pound] }
+        if hypot(p.x - testCenter.x, p.y - testCenter.y) <= testRadius * 1.5 { return [PadKey.soundTest] }
         if softLeftRect.insetBy(dx: -10, dy: -10).contains(p) { return [PadKey.softLeft] }
         if softRightRect.insetBy(dx: -10, dy: -10).contains(p) { return [PadKey.softRight] }
         return []
@@ -230,8 +239,10 @@ final class PadView: UIView {
         guard !newlyDown.isEmpty || !released.isEmpty else { return }
         if !newlyDown.isEmpty { haptic.impactOccurred() }
         // Release before press so a quick direction change is seen as two distinct inputs.
-        for code in released { onKey?(code, false) }
-        for code in newlyDown { onKey?(code, true) }
+        for code in released where code != PadKey.soundTest { onKey?(code, false) }
+        for code in newlyDown {
+            if code == PadKey.soundTest { onSoundTest?() } else { onKey?(code, true) }
+        }
         pressed = union
         setNeedsDisplay()
     }
@@ -285,6 +296,8 @@ final class PadView: UIView {
                    on: pressed.contains(PadKey.star), strong: false, orange: orange)
         drawButton(ctx, center: poundCenter, radius: smallRadius, label: "#", fontSize: 22,
                    on: pressed.contains(PadKey.pound), strong: false, orange: orange)
+        drawButton(ctx, center: testCenter, radius: testRadius, label: "♪", fontSize: 20,
+                   on: pressed.contains(PadKey.soundTest), strong: false, orange: orange)
         drawSoft(ctx, rect: softLeftRect, label: "OK", on: pressed.contains(PadKey.softLeft), orange: orange)
         drawSoft(ctx, rect: softRightRect, label: "MENU / SKIP", on: pressed.contains(PadKey.softRight), orange: orange)
     }

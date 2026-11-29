@@ -60,7 +60,7 @@ PPM); `--monkey` mashes random keys to shake out crashes.
 D-pad/A/soft-key/`*`/`#` pad (hand-written multi-touch UIKit, strict 4-way D-pad you can slide across)
 sends Motorola key codes (`-1/-6/-2/-5` arrows, `-20` fire, `-21/-22` soft keys) through an ordered queue
 with a minimum press length, music is rendered by a built-in MIDI synthesizer (`MidiSynth`) through
-`AVAudioEngine` (so it needs no SoundFont and ignores the silent switch), saves go to Application Support, and the game
+`AVAudioEngine` (so it needs no SoundFont and ignores the silent switch; every track is loudness-normalised, and the **♪** button at the top of the pad plays a test arpeggio to check your device's audio), saves go to Application Support, and the game
 is paused/resumed with the app. Choosing **Exit** in the game restarts it, like relaunching the MIDlet.
 
 The JAR is stored unpacked in `GameApp/Resources/Game` (class files, `.f` sprite packs, levels). To use a
@@ -71,6 +71,7 @@ different build of the game, unpack its JAR there (`unzip game.jar -d GameApp/Re
 
 - Music comes from a small chip-style synthesizer, not the original phone's instruments, so timbres differ
   (the notes and timing are the game's own MIDI data).
+- The game itself is quiet in play: only short jingles (title, level start) and event sounds (pickups, hits) — there is no looping background music, as in the original.
 - The 128×128 build is small on a modern screen; it is scaled by a whole-number factor to stay crisp.
 - The "MORE GAMES!" menu entry does nothing (the runtime refuses to open URLs).
 - Unsigned IPAs cannot be installed directly; they need a sideloading tool.

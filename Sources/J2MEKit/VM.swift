@@ -70,6 +70,7 @@ public final class VM {
     var depth = 0
     let traceEnabled = ProcessInfo.processInfo.environment["J2ME_TRACE"] != nil
     var callStack: [String] = []
+    let watchedCalls: Set<String> = Set((ProcessInfo.processInfo.environment["J2ME_CALLS"] ?? "").split(separator: ",").map(String.init))
     var classObjects: [ObjectIdentifier: Inst] = [:]
     var runtimeInstance: Inst!
     var players: [Int: PlayerBox] = [:]
