@@ -5,24 +5,33 @@ on:
   pull_request:
 
 jobs:
-  build:
+  test-and-build:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Engine unit tests
+      - name: Unit tests (puzzle rules, J2ME runtime, game boot smoke test)
         run: swift test
+
+      - name: Headless run of the real game (no crash, frames render)
+        run: |
+          swift build -c release --product j2me-run
+          .build/release/j2me-run GameApp/Resources/Game GloftDIRU --seconds 12 --out build/shots \
+            --script "5:press:-20 9:shot:menu" | tee build/run.log || true
+          grep -E "frames painted: [1-9][0-9]+" build/run.log
 
       - name: Generate Xcode project
         run: |
           brew install xcodegen
           xcodegen generate
 
-      - name: Build iOS app (simulator, unsigned)
+      - name: Build both apps (simulator, unsigned)
         run: |
           set -o pipefail
-          xcodebuild build \
-            -project DiamondRush.xcodeproj \
-            -scheme DiamondRush \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO | tail -40
+          for scheme in DiamondRush DiamondRushPuzzle; do
+            xcodebuild build \
+              -project DiamondRush.xcodeproj \
+              -scheme $scheme \
+              -destination 'generic/platform=iOS Simulator' \
+              CODE_SIGNING_ALLOWED=NO | tail -25
+          done

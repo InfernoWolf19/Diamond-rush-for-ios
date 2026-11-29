@@ -8,19 +8,20 @@ packages:
   DiamondRushCore:
     path: .
 targets:
+  # The original Gameloft game, run natively by the bundled J2ME runtime.
   DiamondRush:
     type: application
     platform: iOS
     sources:
-      - path: App
+      - path: GameApp
         excludes:
-          - "Art/**"
-      - path: App/Art
+          - "Resources/**"
+      - path: GameApp/Resources/Game
         type: folder
         buildPhase: resources
     dependencies:
       - package: DiamondRushCore
-        product: DiamondRushCore
+        product: J2MEKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.diamondrush
@@ -32,16 +33,56 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: "Diamond Rush"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  # The separate ViMAP tap-to-match puzzle port (pure SwiftUI).
+  DiamondRushPuzzle:
+    type: application
+    platform: iOS
+    sources:
+      - path: Puzzle
+        excludes:
+          - "Art/**"
+      - path: Puzzle/Art
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: DiamondRushCore
+        product: DiamondRushCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.diamondrushpuzzle
+        PRODUCT_NAME: DiamondRushPuzzle
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "Diamond Rush Puzzle"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"
+
 schemes:
   DiamondRush:
     build:
       targets:
         DiamondRush: all
+    run:
+      config: Debug
+  DiamondRushPuzzle:
+    build:
+      targets:
+        DiamondRushPuzzle: all
     run:
       config: Debug

@@ -1,0 +1,12 @@
+Manifest-Version: 1.0
+Created-By: 1.4.1_02 (Sun Microsystems Inc.)
+MicroEdition-Configuration: CLDC-1.0
+MIDlet-Name: Diamond Rush
+MIDlet-Icon: /icon.png
+MIDlet-Vendor: [ANDREW-LVIV] / Gameloft SA
+MIDlet-1: Diamond Rush, /icon.png, GloftDIRU
+MIDlet-Version: 1.2.0
+MicroEdition-Profile: MIDP-2.0
+MIDlet-Delete-Confirm: More free games on andrew-lviv.net
+MIDlet-Description: Visit andrew-lviv.net for more games!
+MIDlet-Info-URL: http://andrew-lviv.net

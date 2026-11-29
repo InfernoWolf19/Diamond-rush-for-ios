@@ -1,0 +1,74 @@
+name: Build IPA
+
+# Produces UNSIGNED .ipa files for sideloading (AltStore, Sideloadly, TrollStore, ...).
+# Those tools re-sign the app with your own Apple ID / certificate when installing.
+#
+# Runs on every push, on tags, and manually. Every run uploads the IPAs as workflow
+# artifacts; runs on the default or claude/* branches also refresh a rolling
+# "ipa-latest" pre-release so you can download the .ipa directly from your phone.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen and generate the project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Archive both apps without code signing
+        run: |
+          set -o pipefail
+          mkdir -p build
+          for scheme in DiamondRush DiamondRushPuzzle; do
+            xcodebuild archive \
+              -project DiamondRush.xcodeproj \
+              -scheme $scheme \
+              -configuration Release \
+              -destination 'generic/platform=iOS' \
+              -archivePath build/$scheme.xcarchive \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              | tail -25
+          done
+
+      - name: Package .ipa files
+        run: |
+          set -e
+          cd build
+          for scheme in DiamondRush DiamondRushPuzzle; do
+            rm -rf Payload
+            mkdir Payload
+            cp -R "$scheme.xcarchive/Products/Applications/$scheme.app" Payload/
+            zip -qry "$scheme.ipa" Payload
+            ls -lh "$scheme.ipa"
+          done
+          rm -rf Payload
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa
+          path: |
+            build/DiamondRush.ipa
+            build/DiamondRushPuzzle.ipa
+
+      - name: Refresh rolling pre-release
+        if: github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch || startsWith(github.ref_name, 'claude/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ipa-latest --cleanup-tag --yes || true
+          gh release create ipa-latest build/DiamondRush.ipa build/DiamondRushPuzzle.ipa \
+            --prerelease \
+            --target "${{ github.sha }}" \
+            --title "Latest IPA build" \
+            --notes "Unsigned IPAs built from ${{ github.sha }} on ${{ github.ref_name }}. Install with AltStore, Sideloadly or TrollStore (they sign it with your own Apple ID). DiamondRush.ipa is the Gameloft game; DiamondRushPuzzle.ipa is the ViMAP puzzle."

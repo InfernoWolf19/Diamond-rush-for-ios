@@ -1,73 +1,78 @@
 # Diamond Rush for iOS
 
-A native SwiftUI port of the J2ME *Diamond Rush* puzzle game (ViMAP v2.0.0, 2013 build).
+Two native iOS apps in one repo:
 
-Tap a group of two or more connected diamonds of the same colour to destroy it (50 points per
-diamond). Diamonds fall, new ones drop in, and you must reach the level's target score before
-the clock runs out. 27 levels; higher levels add more colours.
+| App | What it is |
+| --- | --- |
+| **DiamondRush** | The original **Gameloft *Diamond Rush*** (the `GloftDIRU` J2ME game, v1.2.0, 128×128 build), run natively on iOS by a purpose-built CLDC/MIDP runtime written in Swift (`J2MEKit`). All stages, bosses, secrets and the mine cart are the original game code, not a reimplementation. |
+| **DiamondRushPuzzle** | A SwiftUI port of the unrelated ViMAP tap-to-match diamond puzzle (rules in `DiamondRushCore`). |
 
-## Build
+## Get an installable IPA (no Mac needed)
 
-You need a Mac with Xcode 15+ (iOS 16+ deployment target).
+Pushes build **unsigned** IPAs on GitHub Actions (`.github/workflows/ipa.yml`):
+
+1. Open the repo's **Releases** page and download `DiamondRush.ipa` from the **Latest IPA build** pre-release
+   (or grab the `ipa` artifact from the workflow run).
+2. Install it with a sideloading tool, which signs it with your own Apple ID:
+   [AltStore](https://altstore.io), [Sideloadly](https://sideloadly.io) or TrollStore.
+   (Free Apple IDs re-sign every 7 days.)
+
+You can also start a build by hand under **Actions → Build IPA → Run workflow**.
+
+## Build from source
+
+Mac with Xcode 15+:
 
 ```sh
 brew install xcodegen
-xcodegen generate          # creates DiamondRush.xcodeproj from project.yml
-open DiamondRush.xcodeproj
+xcodegen generate
+open DiamondRush.xcodeproj      # schemes: DiamondRush, DiamondRushPuzzle
 ```
 
-In Xcode: select the *DiamondRush* target → *Signing & Capabilities* → pick your team (and change
-the bundle identifier `com.example.diamondrush` to one of your own), then run on a device or
-simulator.
+Pick your team under *Signing & Capabilities* and change the bundle identifiers
+(`com.example.diamondrush`, `com.example.diamondrushpuzzle`).
 
-Engine tests (no Xcode project needed, runs on macOS or Linux):
+Tests and a headless run of the real game work on macOS or Linux, no Xcode project needed:
 
 ```sh
 swift test
+swift run -c release j2me-run GameApp/Resources/Game GloftDIRU --seconds 30 --out shots \
+  --script "5:press:-20 11:press:-20 17:press:-20 25:shot:level1"
 ```
 
-## Layout
+`--script` takes `time:command:arg` items (`press`, `down`, `up` with a J2ME key code, `shot` writes a
+PPM); `--monkey` mashes random keys to shake out crashes.
 
-| Path | What |
-| --- | --- |
-| `Sources/DiamondRushCore` | Game rules: board, flood-fill clearing, gravity/refill, scoring, level table, timer, and a bit-exact `java.util.Random` |
-| `Tests/DiamondRushCoreTests` | Unit tests for the rules |
-| `App/` | SwiftUI app: menus, level select, board, HUD, high scores, help |
-| `App/Art`, `App/Sounds` | Images and the clear sound taken from the original game package |
-| `project.yml` | XcodeGen project definition |
+## How the Gameloft port works
 
-## What was ported, and how
+`Sources/J2MEKit` is a small Java VM plus the slice of Java ME the game needs:
 
-The rules were recovered by reading the original bytecode:
+- a class-file parser and bytecode interpreter (integer and long opcodes, which is all CLDC 1.0 has),
+  exceptions, threads with a global lock, monitors;
+- `java.lang` / `java.util` / `java.io` subsets, an exact `java.util.Random`;
+- MIDP: `Canvas`, `Display`, `Graphics`/`Image` with a software rasteriser (alpha, clipping, all eight
+  `drawRegion` transforms), PNG decoder, RMS record stores for saves, `Player` for MIDI music,
+  vibration.
 
-- 9×9 board, boards generated from `java.util.Random(100)` (one generator kept for the whole
-  session, so layouts match the phone version).
-- Tapping a group of ≥2 clears it for `size × 50` points; columns collapse, then new gems are drawn
-  column by column, bottom to top.
-- 60 time units per level, 1.6 s each (96 s).
-- Level difficulty: levels 1–2 use 3 colours (target +7000+600·level), 3–7 use 4 colours
-  (+6000+175·level), 8–12 use 5 (+5000+30·level), 13–27 use 6 (+4000+20·level). The target is
-  added on top of the score carried in.
-- Finishing with time left grants `2 × leftover + 50 × level` bonus points at the start of the next
-  level (only once the carried score is above 100).
-- Losing and retrying costs 7000 points (never below 0).
-- High-score prompt above 8000 points.
+`GameApp/` hosts it on iOS: the 128×128 frame is shown with exact integer scaling, an on-screen
+D-pad/A/soft-key/`*`/`#` pad sends Motorola key codes (`-1/-6/-2/-5` arrows, `-20` fire, `-21/-22`
+soft keys), music plays through `AVMIDIPlayer`, saves go to Application Support, and the game
+is paused/resumed with the app. Choosing **Exit** in the game restarts it, like relaunching the MIDlet.
 
-## Deliberately not ported
+The JAR is stored unpacked in `GameApp/Resources/Game` (class files, `.f` sprite packs, levels). To use a
+different build of the game, unpack its JAR there (`unzip game.jar -d GameApp/Resources/Game`).
+`tools/gloft_sprites.py` decodes the Gameloft `.f` sprite packs to PNG for inspection.
 
-- ViMAP's ad banners, "Remove Ads", "More Apps", and the online score submission/leaderboards
-  (they talk to the vimapservices.com servers).
-- The five extra UI languages (the original ships `locale/*.properties`); the port is English-only.
-- Phone keypad cursor controls; the port uses touch.
+## Known limitations
 
-## Differences from the original you may notice
+- Music uses the iOS built-in General MIDI sounds, so it won't sound like the phone's synth; there is no
+  per-player volume.
+- The 128×128 build is small on a modern screen; it is scaled by a whole-number factor to stay crisp.
+- The "MORE GAMES!" menu entry does nothing (the runtime refuses to open URLs).
+- Unsigned IPAs cannot be installed directly; they need a sideloading tool.
 
-- Smooth SwiftUI animations instead of the sprite-based shard effect when diamonds break.
-- The next level unlocks when you win it, not when you start it.
-- No dead-board detection (same as the original): if no groups remain you can only wait out the
-  clock.
+## Legal
 
-## Assets
-
-`App/Art` and `App/Sounds` come from the original game package. They belong to their respective
-rights holders; keep this repository private, or replace them with your own art before publishing.
+`GameApp/Resources/Game` contains Gameloft's game code and art, and `Puzzle/Art` the ViMAP puzzle's art.
+They belong to their rights holders and are included only because you supplied them. **Keep this
+repository private** (or remove those folders) — do not publish builds containing them.
