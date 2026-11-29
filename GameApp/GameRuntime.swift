@@ -62,6 +62,7 @@ final class GameRuntime: ObservableObject {
     func pause() {
         guard started, !paused else { return }
         paused = true
+        releaseAllKeys()
         host.pauseAudio()
         let vm = self.vm
         DispatchQueue.global().async { vm?.pauseMIDlet() }
@@ -75,10 +76,51 @@ final class GameRuntime: ObservableObject {
         DispatchQueue.global().async { vm?.resumeMIDlet() }
     }
 
+    // MARK: Input
+
+    /// Keys are delivered on one serial queue so a release can never overtake its press, and a
+    /// press is held for at least `minimumHold` so a quick tap still lands inside one of the
+    /// game's ~55 ms input polls.
+    private let inputQueue = DispatchQueue(label: "diamondrush.input", qos: .userInteractive)
+    private let minimumHold: TimeInterval = 0.08
+    private var pressTimes: [Int: Date] = [:]
+    private var releaseTokens: [Int: Int] = [:]
+    private var nextToken = 0
+
     func key(_ code: Int, pressed: Bool) {
-        guard let vm = vm else { return }
-        DispatchQueue.global(qos: .userInteractive).async {
-            vm.sendKey(code, pressed: pressed)
+        inputQueue.async { [weak self] in
+            guard let self = self, let vm = self.vm else { return }
+            if pressed {
+                self.releaseTokens[code] = nil          // cancels a delayed release
+                self.pressTimes[code] = Date()
+                vm.sendKey(code, pressed: true)
+            } else {
+                let held = Date().timeIntervalSince(self.pressTimes[code] ?? .distantPast)
+                if held >= self.minimumHold {
+                    self.pressTimes[code] = nil
+                    vm.sendKey(code, pressed: false)
+                } else {
+                    self.nextToken += 1
+                    let token = self.nextToken
+                    self.releaseTokens[code] = token
+                    self.inputQueue.asyncAfter(deadline: .now() + (self.minimumHold - held)) { [weak self] in
+                        guard let self = self, self.releaseTokens[code] == token else { return }
+                        self.releaseTokens[code] = nil
+                        self.pressTimes[code] = nil
+                        self.vm?.sendKey(code, pressed: false)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Releases everything currently held (backgrounding, cancelled touches).
+    func releaseAllKeys() {
+        inputQueue.async { [weak self] in
+            guard let self = self, let vm = self.vm else { return }
+            for code in Array(self.pressTimes.keys) { vm.sendKey(code, pressed: false) }
+            self.pressTimes.removeAll()
+            self.releaseTokens.removeAll()
         }
     }
 
@@ -101,17 +143,28 @@ final class GameRuntime: ObservableObject {
 final class NativeHost: VMHost {
     var onExit: (() -> Void)?
     private weak var vm: VM?
-    private var players: [Int: AVMIDIPlayer] = [:]
-    private var nextAudioID = 0
-    private let lock = NSLock()
+    private let synth = MidiSynth(sampleRate: 44100)
+    private var engine: AVAudioEngine?
+    private let audioLock = NSLock()
     private let storeDirectory: URL
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         storeDirectory = base.appendingPathComponent("DiamondRush", isDirectory: true)
         try? FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
-        try? AVAudioSession.sharedInstance().setCategory(.ambient)
-        try? AVAudioSession.sharedInstance().setActive(true)
+
+        synth.onFinished = { [weak self] id in
+            // Called on the audio thread: hop off before touching the VM lock.
+            DispatchQueue.global().async { self?.vm?.audioDidFinish(id) }
+        }
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 0
+            if AVAudioSession.InterruptionType(rawValue: raw) == .ended { self?.restartEngine() }
+        }
+        center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
+            self?.restartEngine()
+        }
     }
 
     func attach(_ vm: VM) { self.vm = vm }
@@ -125,44 +178,20 @@ final class NativeHost: VMHost {
     }
 
     func audioCreate(data: [UInt8]) -> Int {
-        lock.lock(); defer { lock.unlock() }
-        nextAudioID += 1
-        let id = nextAudioID
-        if let player = try? AVMIDIPlayer(data: Data(data), soundBankURL: nil) {
-            player.prepareToPlay()
-            players[id] = player
-        }
-        return id
+        synth.add(midi: data) ?? 0
     }
 
     func audioStart(_ id: Int) {
-        lock.lock()
-        let player = players[id]
-        lock.unlock()
-        guard let player = player else { return }
-        player.stop()
-        player.currentPosition = 0
-        player.play { [weak self] in
-            self?.vm?.audioDidFinish(id)
-        }
+        guard id > 0 else { return }
+        ensureEngine()
+        synth.start(id)
     }
 
-    func audioStop(_ id: Int) {
-        lock.lock(); let player = players[id]; lock.unlock()
-        player?.stop()
-    }
-
-    func audioClose(_ id: Int) {
-        lock.lock(); let player = players.removeValue(forKey: id); lock.unlock()
-        player?.stop()
-    }
-
-    func audioSetVolume(_ id: Int, level: Int) {
-        // AVMIDIPlayer has no per-player volume; the device volume applies.
-    }
+    func audioStop(_ id: Int) { synth.stop(id) }
+    func audioClose(_ id: Int) { synth.remove(id) }
+    func audioSetVolume(_ id: Int, level: Int) { synth.setVolume(id, percent: level) }
 
     func openURL(_ url: String) -> Bool { false }
-
     func exitRequested() { onExit?() }
 
     func loadStore(_ name: String) -> [[UInt8]]? {
@@ -180,20 +209,56 @@ final class NativeHost: VMHost {
 
     func log(_ text: String) { NSLog("%@", text) }
 
-    // MARK: Audio lifecycle
+    // MARK: Audio engine
+
+    private func ensureEngine() {
+        audioLock.lock(); defer { audioLock.unlock() }
+        if let engine = engine {
+            if !engine.isRunning { startEngine(engine) }
+            return
+        }
+        let engine = AVAudioEngine()
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        let synth = self.synth
+        let node = AVAudioSourceNode(format: format) { _, _, frameCount, bufferList -> OSStatus in
+            let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
+            guard buffers.count >= 2,
+                  let left = buffers[0].mData?.assumingMemoryBound(to: Float.self),
+                  let right = buffers[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            synth.render(frames: Int(frameCount), left: left, right: right)
+            return noErr
+        }
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        self.engine = engine
+        startEngine(engine)
+    }
+
+    private func startEngine(_ engine: AVAudioEngine) {
+        let session = AVAudioSession.sharedInstance()
+        // .playback so the ring/silent switch doesn't mute the game; mix so other audio can continue.
+        try? session.setCategory(.playback, options: [.mixWithOthers])
+        try? session.setActive(true)
+        do { try engine.start() } catch { NSLog("Audio engine failed to start: \(error)") }
+    }
+
+    private func restartEngine() {
+        audioLock.lock(); defer { audioLock.unlock() }
+        if let engine = engine, !engine.isRunning { startEngine(engine) }
+    }
+
+    // MARK: Lifecycle
 
     func pauseAudio() {
-        lock.lock(); let all = Array(players.values); lock.unlock()
-        for p in all where p.isPlaying { p.stop() }
+        synth.stopAll()
     }
 
     func resumeAudio() {
-        try? AVAudioSession.sharedInstance().setActive(true)
+        restartEngine()
     }
 
     func stopAllAudio() {
-        lock.lock(); let all = Array(players.values); players = [:]; lock.unlock()
-        all.forEach { $0.stop() }
+        synth.stopAll()
     }
 
     private func storeURL(_ name: String) -> URL {

@@ -53,12 +53,14 @@ PPM); `--monkey` mashes random keys to shake out crashes.
   exceptions, threads with a global lock, monitors;
 - `java.lang` / `java.util` / `java.io` subsets, an exact `java.util.Random`;
 - MIDP: `Canvas`, `Display`, `Graphics`/`Image` with a software rasteriser (alpha, clipping, all eight
-  `drawRegion` transforms), PNG decoder, RMS record stores for saves, `Player` for MIDI music,
+  `drawRegion` transforms), PNG decoder, RMS record stores for saves, `Player` for MIDI music (via the host),
   vibration.
 
 `GameApp/` hosts it on iOS: the 128×128 frame is shown with exact integer scaling, an on-screen
-D-pad/A/soft-key/`*`/`#` pad sends Motorola key codes (`-1/-6/-2/-5` arrows, `-20` fire, `-21/-22`
-soft keys), music plays through `AVMIDIPlayer`, saves go to Application Support, and the game
+D-pad/A/soft-key/`*`/`#` pad (hand-written multi-touch UIKit, strict 4-way D-pad you can slide across)
+sends Motorola key codes (`-1/-6/-2/-5` arrows, `-20` fire, `-21/-22` soft keys) through an ordered queue
+with a minimum press length, music is rendered by a built-in MIDI synthesizer (`MidiSynth`) through
+`AVAudioEngine` (so it needs no SoundFont and ignores the silent switch), saves go to Application Support, and the game
 is paused/resumed with the app. Choosing **Exit** in the game restarts it, like relaunching the MIDlet.
 
 The JAR is stored unpacked in `GameApp/Resources/Game` (class files, `.f` sprite packs, levels). To use a
@@ -67,8 +69,8 @@ different build of the game, unpack its JAR there (`unzip game.jar -d GameApp/Re
 
 ## Known limitations
 
-- Music uses the iOS built-in General MIDI sounds, so it won't sound like the phone's synth; there is no
-  per-player volume.
+- Music comes from a small chip-style synthesizer, not the original phone's instruments, so timbres differ
+  (the notes and timing are the game's own MIDI data).
 - The 128×128 build is small on a modern screen; it is scaled by a whole-number factor to stay crisp.
 - The "MORE GAMES!" menu entry does nothing (the runtime refuses to open URLs).
 - Unsigned IPAs cannot be installed directly; they need a sideloading tool.

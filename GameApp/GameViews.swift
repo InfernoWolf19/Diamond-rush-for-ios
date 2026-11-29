@@ -1,215 +1,344 @@
 import SwiftUI
 import UIKit
 
-/// Pixel-exact view of the game's 128x128 framebuffer.
-struct FrameView: UIViewRepresentable {
-    @EnvironmentObject private var runtime: GameRuntime
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .black
-        view.layer.magnificationFilter = .nearest
-        view.layer.minificationFilter = .nearest
-        view.layer.contentsGravity = .resize
-        runtime.frameSink = { [weak view] image in
-            view?.layer.contents = image
-        }
-        runtime.replayLastFrame()
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {}
+/// Motorola key codes the game reads.
+enum PadKey {
+    static let up = -1, down = -6, left = -2, right = -5
+    static let fire = -20, softLeft = -21, softRight = -22
+    static let star = 42, pound = 35
 }
 
 struct GameRootView: View {
     @EnvironmentObject private var runtime: GameRuntime
 
     var body: some View {
-        GeometryReader { geo in
-            let landscape = geo.size.width > geo.size.height
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if landscape {
-                    landscapeLayout(geo.size)
-                } else {
-                    portraitLayout(geo.size)
-                }
-            }
+        ZStack {
+            Color.black.ignoresSafeArea()
+            GameContainer()
+                .ignoresSafeArea()
         }
     }
+}
 
-    /// Largest whole-number multiple of the 128px game screen that fits, in device pixels.
+struct GameContainer: UIViewRepresentable {
+    @EnvironmentObject private var runtime: GameRuntime
+
+    func makeUIView(context: Context) -> GameContainerView {
+        GameContainerView(runtime: runtime)
+    }
+
+    func updateUIView(_ uiView: GameContainerView, context: Context) {}
+}
+
+/// Hosts the pixel-exact game screen plus the touch pad, laid out for portrait or landscape.
+final class GameContainerView: UIView {
+    private let screenView = UIView()
+    private let pad = PadView()
+    private unowned let runtime: GameRuntime
+
+    init(runtime: GameRuntime) {
+        self.runtime = runtime
+        super.init(frame: .zero)
+        backgroundColor = .black
+        isMultipleTouchEnabled = true
+
+        screenView.backgroundColor = .black
+        screenView.layer.magnificationFilter = .nearest
+        screenView.layer.minificationFilter = .nearest
+        screenView.layer.contentsGravity = .resize
+        addSubview(screenView)
+
+        pad.onKey = { [weak runtime] code, pressed in runtime?.key(code, pressed: pressed) }
+        pad.onCancelAll = { [weak runtime] in runtime?.releaseAllKeys() }
+        addSubview(pad)
+
+        runtime.frameSink = { [weak self] image in
+            self?.screenView.layer.contents = image
+        }
+        runtime.replayLastFrame()
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Largest whole-number multiple of the 128 px game screen that fits, in device pixels.
     private func screenSide(fitting available: CGFloat) -> CGFloat {
-        let scale = UIScreen.main.scale
-        let pixels = floor(available * scale)
-        let multiple = max(1, floor(pixels / 128))
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        let multiple = max(1, floor(floor(available * scale) / 128))
         return multiple * 128 / scale
     }
 
-    private func portraitLayout(_ size: CGSize) -> some View {
-        let side = screenSide(fitting: size.width)
-        return VStack(spacing: 0) {
-            FrameView()
-                .frame(width: side, height: side)
-                .padding(.top, 8)
-            Spacer(minLength: 0)
-            ControlsView()
-                .padding(.horizontal, 12)
-                .padding(.bottom, 16)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let safe = safeAreaInsets
+        let landscape = bounds.width > bounds.height
+        if landscape {
+            let side = screenSide(fitting: min(bounds.height - safe.top - safe.bottom, bounds.width * 0.5))
+            screenView.frame = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2,
+                                      width: side, height: side)
+            pad.frame = bounds
+        } else {
+            let side = screenSide(fitting: min(bounds.width - safe.left - safe.right, bounds.height * 0.55))
+            let top = safe.top + 6
+            screenView.frame = CGRect(x: (bounds.width - side) / 2, y: top, width: side, height: side)
+            pad.frame = CGRect(x: 0, y: screenView.frame.maxY, width: bounds.width,
+                               height: bounds.height - screenView.frame.maxY)
+        }
+        pad.landscape = landscape
+        pad.safeInsets = safe
+    }
+
+    // MARK: Hardware keyboard (handy in the simulator)
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { becomeFirstResponder() }
+    }
+
+    private func code(for key: UIKey?) -> Int? {
+        switch key?.keyCode {
+        case .keyboardUpArrow, .keyboardW: return PadKey.up
+        case .keyboardDownArrow, .keyboardS: return PadKey.down
+        case .keyboardLeftArrow, .keyboardA: return PadKey.left
+        case .keyboardRightArrow, .keyboardD: return PadKey.right
+        case .keyboardReturnOrEnter, .keyboardSpacebar, .keyboardZ: return PadKey.fire
+        case .keyboardX, .keyboardEscape: return PadKey.softRight
+        case .keyboardC: return PadKey.softLeft
+        default: return nil
         }
     }
 
-    private func landscapeLayout(_ size: CGSize) -> some View {
-        let side = screenSide(fitting: min(size.height, size.width * 0.5))
-        return HStack(spacing: 0) {
-            DPadView().frame(maxWidth: .infinity)
-            FrameView().frame(width: side, height: side)
-            ActionButtonsView().frame(maxWidth: .infinity)
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            if let c = code(for: press.key) { runtime.key(c, pressed: true) } else { unhandled.insert(press) }
         }
-        .padding(.horizontal, 12)
+        if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            if let c = code(for: press.key) { runtime.key(c, pressed: false) } else { unhandled.insert(press) }
+        }
+        if !unhandled.isEmpty { super.pressesEnded(unhandled, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        runtime.releaseAllKeys()
+        super.pressesCancelled(presses, with: event)
     }
 }
 
-/// Everything below the screen in portrait.
-struct ControlsView: View {
-    var body: some View {
-        VStack(spacing: 14) {
-            HStack {
-                SoftKeyButton(title: "LEFT", code: -21)
-                Spacer()
-                SoftKeyButton(title: "MENU", code: -22)
+/// On-screen controls drawn and hit-tested by hand so several fingers work reliably:
+/// a strict 4-way D-pad (slide between directions without lifting), A, soft keys, `*` and `#`.
+final class PadView: UIView {
+    var onKey: ((Int, Bool) -> Void)?
+    var onCancelAll: (() -> Void)?
+    var landscape = false { didSet { if oldValue != landscape { setNeedsLayout() } } }
+    var safeInsets: UIEdgeInsets = .zero { didSet { if oldValue != safeInsets { setNeedsLayout() } } }
+
+    private enum Axis { case horizontal, vertical }
+    private var touchKeys: [UITouch: Set<Int>] = [:]
+    private var touchAxis: [UITouch: Axis] = [:]
+    private var pressed: Set<Int> = []
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
+
+    // Geometry (recomputed in layoutSubviews)
+    private var dpadCenter = CGPoint.zero
+    private var dpadRadius: CGFloat = 80
+    private var fireCenter = CGPoint.zero
+    private var fireRadius: CGFloat = 46
+    private var starCenter = CGPoint.zero
+    private var poundCenter = CGPoint.zero
+    private var smallRadius: CGFloat = 24
+    private var softLeftRect = CGRect.zero
+    private var softRightRect = CGRect.zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width, h = bounds.height
+        let bottom = max(safeInsets.bottom, 12)
+        if landscape {
+            dpadRadius = min(82, h * 0.26)
+            dpadCenter = CGPoint(x: max(safeInsets.left, 16) + dpadRadius + 24, y: h - bottom - dpadRadius - 16)
+            fireRadius = min(50, h * 0.16)
+            fireCenter = CGPoint(x: w - max(safeInsets.right, 16) - fireRadius - 28, y: h - bottom - fireRadius - 30)
+            smallRadius = 24
+            starCenter = CGPoint(x: fireCenter.x - fireRadius - smallRadius - 20, y: fireCenter.y - 50)
+            poundCenter = CGPoint(x: fireCenter.x - fireRadius - smallRadius - 20, y: fireCenter.y + 20)
+            softLeftRect = CGRect(x: max(safeInsets.left, 16) + 8, y: max(safeInsets.top, 8) + 8, width: 96, height: 40)
+            softRightRect = CGRect(x: w - max(safeInsets.right, 16) - 104, y: max(safeInsets.top, 8) + 8, width: 96, height: 40)
+        } else {
+            dpadRadius = max(54, min(88, min(w * 0.23, (h - bottom) * 0.27)))
+            dpadCenter = CGPoint(x: dpadRadius + 22, y: h - bottom - dpadRadius - 24)
+            fireRadius = max(40, min(50, w * 0.12))
+            fireCenter = CGPoint(x: w - fireRadius - 26, y: dpadCenter.y + 6)
+            smallRadius = 24
+            let gapCenterX = (dpadCenter.x + dpadRadius + fireCenter.x - fireRadius) / 2
+            starCenter = CGPoint(x: gapCenterX, y: dpadCenter.y - 38)
+            poundCenter = CGPoint(x: gapCenterX, y: dpadCenter.y + 38)
+            softLeftRect = CGRect(x: 16, y: 12, width: 104, height: 42)
+            softRightRect = CGRect(x: w - 120, y: 12, width: 104, height: 42)
+        }
+        setNeedsDisplay()
+    }
+
+    // MARK: Hit testing
+
+    private func keys(at p: CGPoint, touch: UITouch) -> Set<Int> {
+        let dx = p.x - dpadCenter.x, dy = p.y - dpadCenter.y
+        let dist = hypot(dx, dy)
+        if dist <= dpadRadius * 1.3 {
+            guard dist > dpadRadius * 0.18 else { return [] }
+            // Strict 4-way with hysteresis so a thumb near a diagonal doesn't flicker.
+            let horizontal: Bool
+            switch touchAxis[touch] {
+            case .horizontal?: horizontal = abs(dy) <= abs(dx) * 1.35
+            case .vertical?: horizontal = abs(dx) > abs(dy) * 1.35
+            case nil: horizontal = abs(dx) > abs(dy)
             }
-            HStack(alignment: .center) {
-                DPadView()
-                Spacer(minLength: 8)
-                ActionButtonsView()
-            }
+            touchAxis[touch] = horizontal ? .horizontal : .vertical
+            if horizontal { return [dx > 0 ? PadKey.right : PadKey.left] }
+            return [dy > 0 ? PadKey.down : PadKey.up]
         }
+        touchAxis[touch] = nil
+        if hypot(p.x - fireCenter.x, p.y - fireCenter.y) <= fireRadius * 1.25 { return [PadKey.fire] }
+        if hypot(p.x - starCenter.x, p.y - starCenter.y) <= smallRadius * 1.4 { return [PadKey.star] }
+        if hypot(p.x - poundCenter.x, p.y - poundCenter.y) <= smallRadius * 1.4 { return [PadKey.pound] }
+        if softLeftRect.insetBy(dx: -10, dy: -10).contains(p) { return [PadKey.softLeft] }
+        if softRightRect.insetBy(dx: -10, dy: -10).contains(p) { return [PadKey.softRight] }
+        return []
     }
-}
 
-struct ActionButtonsView: View {
-    var body: some View {
-        VStack(spacing: 16) {
-            HoldButton(code: -20, label: "A", size: 92, filled: true)
-            HStack(spacing: 14) {
-                HoldButton(code: 42, label: "*", size: 46, filled: false)
-                HoldButton(code: 35, label: "#", size: 46, filled: false)
-            }
+    private func refresh() {
+        var union = Set<Int>()
+        for keys in touchKeys.values { union.formUnion(keys) }
+        let newlyDown = union.subtracting(pressed)
+        let released = pressed.subtracting(union)
+        guard !newlyDown.isEmpty || !released.isEmpty else { return }
+        if !newlyDown.isEmpty { haptic.impactOccurred() }
+        // Release before press so a quick direction change is seen as two distinct inputs.
+        for code in released { onKey?(code, false) }
+        for code in newlyDown { onKey?(code, true) }
+        pressed = union
+        setNeedsDisplay()
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches { touchKeys[t] = keys(at: t.location(in: self), touch: t) }
+        refresh()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches { touchKeys[t] = keys(at: t.location(in: self), touch: t) }
+        refresh()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches { touchKeys[t] = nil; touchAxis[t] = nil }
+        refresh()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches { touchKeys[t] = nil; touchAxis[t] = nil }
+        refresh()
+        if touchKeys.isEmpty { onCancelAll?() }
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let orange = UIColor(red: 1, green: 0.58, blue: 0.1, alpha: 1)
+
+        // D-pad base
+        ctx.setFillColor(UIColor.white.withAlphaComponent(0.10).cgColor)
+        ctx.fillEllipse(in: circle(dpadCenter, dpadRadius))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.4).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.strokeEllipse(in: circle(dpadCenter, dpadRadius))
+        let arrowOffset = dpadRadius * 0.62
+        drawArrow(ctx, at: CGPoint(x: dpadCenter.x, y: dpadCenter.y - arrowOffset), dx: 0, dy: -1,
+                  on: pressed.contains(PadKey.up), orange: orange)
+        drawArrow(ctx, at: CGPoint(x: dpadCenter.x, y: dpadCenter.y + arrowOffset), dx: 0, dy: 1,
+                  on: pressed.contains(PadKey.down), orange: orange)
+        drawArrow(ctx, at: CGPoint(x: dpadCenter.x - arrowOffset, y: dpadCenter.y), dx: -1, dy: 0,
+                  on: pressed.contains(PadKey.left), orange: orange)
+        drawArrow(ctx, at: CGPoint(x: dpadCenter.x + arrowOffset, y: dpadCenter.y), dx: 1, dy: 0,
+                  on: pressed.contains(PadKey.right), orange: orange)
+
+        drawButton(ctx, center: fireCenter, radius: fireRadius, label: "A", fontSize: fireRadius * 0.7,
+                   on: pressed.contains(PadKey.fire), strong: true, orange: orange)
+        drawButton(ctx, center: starCenter, radius: smallRadius, label: "*", fontSize: 24,
+                   on: pressed.contains(PadKey.star), strong: false, orange: orange)
+        drawButton(ctx, center: poundCenter, radius: smallRadius, label: "#", fontSize: 22,
+                   on: pressed.contains(PadKey.pound), strong: false, orange: orange)
+        drawSoft(ctx, rect: softLeftRect, label: "OK", on: pressed.contains(PadKey.softLeft), orange: orange)
+        drawSoft(ctx, rect: softRightRect, label: "MENU / SKIP", on: pressed.contains(PadKey.softRight), orange: orange)
+    }
+
+    private func circle(_ c: CGPoint, _ r: CGFloat) -> CGRect {
+        CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
+    }
+
+    private func drawArrow(_ ctx: CGContext, at c: CGPoint, dx: CGFloat, dy: CGFloat, on: Bool, orange: UIColor) {
+        let s: CGFloat = 15
+        let tip = CGPoint(x: c.x + dx * s, y: c.y + dy * s)
+        let a = CGPoint(x: c.x - dx * s * 0.5 + dy * s, y: c.y - dy * s * 0.5 + dx * s)
+        let b = CGPoint(x: c.x - dx * s * 0.5 - dy * s, y: c.y - dy * s * 0.5 - dx * s)
+        if on {
+            ctx.setFillColor(orange.withAlphaComponent(0.35).cgColor)
+            ctx.fillEllipse(in: circle(c, dpadRadius * 0.38))
         }
-    }
-}
-
-struct SoftKeyButton: View {
-    let title: String
-    let code: Int
-
-    var body: some View {
-        HoldButton(code: code, label: title, size: 0, filled: false, wide: true)
-    }
-}
-
-/// A button that sends key-down on touch and key-up on release (supports holding).
-struct HoldButton: View {
-    @EnvironmentObject private var runtime: GameRuntime
-    let code: Int
-    let label: String
-    let size: CGFloat
-    let filled: Bool
-    var wide = false
-    @State private var down = false
-
-    var body: some View {
-        Text(label)
-            .font(.system(size: wide ? 14 : size * 0.32, weight: .heavy, design: .rounded))
-            .foregroundStyle(.white)
-            .frame(width: wide ? 96 : size, height: wide ? 38 : size)
-            .background(
-                Group {
-                    if wide {
-                        Capsule().fill(down ? Color.orange : Color.white.opacity(0.18))
-                    } else {
-                        Circle().fill(down ? Color.orange : (filled ? Color.orange.opacity(0.55) : Color.white.opacity(0.18)))
-                    }
-                }
-            )
-            .overlay(
-                Group {
-                    if wide { Capsule().stroke(Color.white.opacity(0.5), lineWidth: 1.5) }
-                    else { Circle().stroke(Color.white.opacity(0.5), lineWidth: 1.5) }
-                }
-            )
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        if !down {
-                            down = true
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            runtime.key(code, pressed: true)
-                        }
-                    }
-                    .onEnded { _ in
-                        down = false
-                        runtime.key(code, pressed: false)
-                    }
-            )
-    }
-}
-
-/// Thumb pad: slide between directions without lifting; diagonals press two keys.
-struct DPadView: View {
-    @EnvironmentObject private var runtime: GameRuntime
-    @State private var active: Set<Int> = []
-    private let side: CGFloat = 168
-
-    private let up = -1, down = -6, left = -2, right = -5
-
-    var body: some View {
-        ZStack {
-            Circle().fill(Color.white.opacity(0.12))
-            Circle().stroke(Color.white.opacity(0.4), lineWidth: 1.5)
-            arrow("chevron.up", 0, -58, active.contains(up))
-            arrow("chevron.down", 0, 58, active.contains(down))
-            arrow("chevron.left", -58, 0, active.contains(left))
-            arrow("chevron.right", 58, 0, active.contains(right))
-        }
-        .frame(width: side, height: side)
-        .contentShape(Circle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in update(for: value.location) }
-                .onEnded { _ in release() }
-        )
+        ctx.setFillColor((on ? orange : UIColor.white.withAlphaComponent(0.8)).cgColor)
+        ctx.beginPath()
+        ctx.move(to: tip)
+        ctx.addLine(to: a)
+        ctx.addLine(to: b)
+        ctx.closePath()
+        ctx.fillPath()
     }
 
-    private func arrow(_ name: String, _ x: CGFloat, _ y: CGFloat, _ on: Bool) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 26, weight: .heavy))
-            .foregroundStyle(on ? Color.orange : Color.white.opacity(0.75))
-            .offset(x: x, y: y)
+    private func drawButton(_ ctx: CGContext, center: CGPoint, radius: CGFloat, label: String, fontSize: CGFloat,
+                            on: Bool, strong: Bool, orange: UIColor) {
+        let base = strong ? orange.withAlphaComponent(0.55) : UIColor.white.withAlphaComponent(0.14)
+        ctx.setFillColor((on ? orange : base).cgColor)
+        ctx.fillEllipse(in: circle(center, radius))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.55).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.strokeEllipse(in: circle(center, radius))
+        drawText(label, in: circle(center, radius), size: fontSize)
     }
 
-    private func update(for point: CGPoint) {
-        let dx = point.x - side / 2, dy = point.y - side / 2
-        var next: Set<Int> = []
-        let dead = side * 0.12
-        if hypot(dx, dy) > dead {
-            let angle = atan2(dy, dx) // 0 = right, +pi/2 = down
-            let deg = angle * 180 / .pi
-            // Eight 45-degree sectors around the compass.
-            if deg > -67.5 && deg < 67.5 { next.insert(right) }
-            if deg > 22.5 && deg < 157.5 { next.insert(down) }
-            if deg > 112.5 || deg < -112.5 { next.insert(left) }
-            if deg < -22.5 && deg > -157.5 { next.insert(up) }
-        }
-        for code in active.subtracting(next) { runtime.key(code, pressed: false) }
-        for code in next.subtracting(active) { runtime.key(code, pressed: true) }
-        active = next
+    private func drawSoft(_ ctx: CGContext, rect: CGRect, label: String, on: Bool, orange: UIColor) {
+        let path = UIBezierPath(roundedRect: rect, cornerRadius: rect.height / 2)
+        (on ? orange : UIColor.white.withAlphaComponent(0.14)).setFill()
+        path.fill()
+        UIColor.white.withAlphaComponent(0.55).setStroke()
+        path.lineWidth = 1.5
+        path.stroke()
+        drawText(label, in: rect, size: 14)
     }
 
-    private func release() {
-        for code in active { runtime.key(code, pressed: false) }
-        active = []
+    private func drawText(_ text: String, in rect: CGRect, size: CGFloat) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: size, weight: .heavy),
+            .foregroundColor: UIColor.white
+        ]
+        let s = text as NSString
+        let sz = s.size(withAttributes: attrs)
+        s.draw(at: CGPoint(x: rect.midX - sz.width / 2, y: rect.midY - sz.height / 2), withAttributes: attrs)
     }
 }
